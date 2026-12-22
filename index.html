@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Code That Blooms — Lirio 3D</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Quicksand:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 45%, #160926 0%, #07030e 65%, #020105 100%);
+      font-family: "Quicksand", -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #fff;
+      touch-action: none;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+    .hud {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 10;
+      pointer-events: none;
+    }
+    .stage-label {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.76rem;
+      color: #e9d5ff;
+      background: rgba(20, 10, 35, 0.65);
+      border: 1px solid rgba(192, 132, 252, 0.32);
+      border-radius: 999px;
+      padding: 6px 12px;
+      backdrop-filter: blur(8px);
+    }
+    .btn {
+      pointer-events: auto;
+      background: rgba(216, 112, 255, 0.18);
+      border: 1px solid rgba(240, 171, 252, 0.42);
+      color: #fdf4ff;
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+    }
+    .btn:active { transform: scale(0.96); }
+    .caption {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 22px;
+      text-align: center;
+      padding: 0 18px;
+      z-index: 10;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 1.2s ease, transform 1.2s ease;
+    }
+    .caption.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .caption p {
+      font-family: "Great Vibes", cursive;
+      font-size: clamp(1.9rem, 7vw, 2.9rem);
+      color: #f5d0fe;
+      text-shadow:
+        0 0 14px rgba(232, 121, 249, 0.7),
+        0 0 28px rgba(56, 189, 248, 0.45);
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="stage-label" id="stageText">stem.grow()</div>
+    <button class="btn" id="replayBtn">Repetir</button>
+  </div>
+
+  <canvas id="scene"></canvas>
+
+  <div class="caption" id="caption">
+    <p>Te amo y te amaría en todos los mundos y idiomas posibles</p>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+    const stageText = document.getElementById("stageText");
+    const captionEl = document.getElementById("caption");
+
+    let vw = 360, vh = 640, dpr = 1;
+    function resize() {
+      vw = Math.max(1, window.innerWidth || 360);
+      vh = Math.max(1, window.innerHeight || 640);
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(vw * dpr);
+      canvas.height = Math.floor(vh * dpr);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    const lerp = (a, b, t) => a + (b - a) * t;
+
+    // Estrellas y bokeh de fondo
+    const stars = Array.from({ length: 120 }, (_, i) => ({
+      x: ((i * 73.17) % 1000) / 1000,
+      y: ((i * 41.93) % 1000) / 1000,
+      r: 0.8 + (i % 4) * 0.65,
+      phase: i * 0.55,
+      color: i % 3 === 0 ? "#f0abfc" : (i % 3 === 1 ? "#7dd3fc" : "#fde68a")
+    }));
+
+    // Rayos verticales de entrada (primeros 2 segundos, como en el video)
+    const streaks = Array.from({ length: 28 }, (_, i) => ({
+      x: ((i * 37.5) % 100) / 100,
+      len: 70 + (i % 5) * 45,
+      speed: 1.1 + (i % 4) * 0.35,
+      offset: (i * 0.29) % 1,
+      color: i % 2 === 0 ? "rgba(192, 132, 252, 0.45)" : "rgba(56, 189, 248, 0.38)"
+    }));
+
+    // Utilidades 3D
+    function rotVec(v, yaw, pitch) {
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      // Rotación Y
+      const x1 = v.x * cy - v.z * sy;
+      const z1 = v.x * sy + v.z * cy;
+      // Rotación X
+      const y2 = v.y * cp - z1 * sp;
+      const z2 = v.y * sp + z1 * cp;
+      return { x: x1, y: y2, z: z2 };
+    }
+
+    function project(v, cx, cy, scale, fov) {
+      const p = fov / (fov + v.z + 2.4);
+      return {
+        x: cx + v.x * scale * p,
+        y: cy - v.y * scale * p,
+        z: v.z,
+        p
+      };
+    }
+
+    // Genera la malla 3D de un pétalo de lirio
+    function buildPetalQuads(base, rotYFlower, tiltZ, openAngle, len, maxWidth, angleAround, shadeFill) {
+      const uSteps = 7;
+      const vSteps = 4;
+      const grid = [];
+
+      const cosA = Math.cos(angleAround), sinA = Math.sin(angleAround);
+      const cosT = Math.cos(tiltZ), sinT = Math.sin(tiltZ);
+      const cosF = Math.cos(rotYFlower), sinF = Math.sin(rotYFlower);
+
+      for (let i = 0; i <= uSteps; i++) {
+        const u = i / uSteps;
+        const row = [];
+        // Perfil del pétalo (ancho máximo en la mitad, punta afilada)
+        const w = maxWidth * Math.sin(Math.PI * Math.pow(u, 0.78));
+        // Curvatura hacia afuera cuando se abre
+        const arch = openAngle * Math.pow(u, 1.32);
+        const r = Math.sin(arch) * len * (0.35 + 0.65 * u);
+        const h = Math.cos(arch) * len * u;
+
+        for (let j = 0; j <= vSteps; j++) {
+          const v = (j / vSteps) * 2 - 1;
+          const cup = (1 - v * v) * w * 0.24; // forma cóncava 3D
+
+          // Coordenada local en el plano del pétalo
+          let lx = v * w;
+          let ly = h;
+          let lz = r + cup;
+
+          // Rotar alrededor del eje Y de la flor
+          let px = lx * cosA - lz * sinA;
+          let py = ly;
+          let pz = lx * sinA + lz * cosA;
+
+          // Inclinar la flor (ej. flores laterales)
+          let tx = px * cosT - py * sinT;
+          let ty = px * sinT + py * cosT;
+          let tz = pz;
+
+          // Orientar la flor hacia la cámara / lado
+          let fx = tx * cosF - tz * sinF;
+          let fy = ty;
+          let fz = tx * sinF + tz * cosF;
+
+          row.push({
+            x: base.x + fx,
+            y: base.y + fy,
+            z: base.z + fz,
+            u
+          });
+        }
+        grid.push(row);
+      }
+
+      const quads = [];
+      for (let i = 0; i < uSteps; i++) {
+        for (let j = 0; j < vSteps; j++) {
+          quads.push({
+            pts: [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]],
+            u: (i + 0.5) / uSteps,
+            shadeFill
+          });
+        }
+      }
+      return quads;
+    }
+
+    // Genera una hoja 3D cian
+    function buildLeafQuads(base, side, len, width, droop) {
+      const uSteps = 7;
+      const vSteps = 2;
+      const grid = [];
+
+      for (let i = 0; i <= uSteps; i++) {
+        const u = i / uSteps;
+        const row = [];
+        const w = width * Math.sin(Math.PI * Math.pow(u, 0.72));
+        const x = side * len * u;
+        const y = Math.sin(u * Math.PI * 0.65) * len * 0.28 - droop * Math.pow(u, 1.8);
+        const z = Math.sin(u * 2.4) * 0.14 * side;
+
+        for (let j = 0; j <= vSteps; j++) {
+          const v = (j / vSteps) * 2 - 1;
+          row.push({
+            x: base.x + x,
+            y: base.y + y + v * w * 0.45,
+            z: base.z + z + Math.abs(v) * 0.05,
+            u
+          });
+        }
+        grid.push(row);
+      }
+
+      const quads = [];
+      for (let i = 0; i < uSteps; i++) {
+        for (let j = 0; j < vSteps; j++) {
+          quads.push({
+            pts: [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]],
+            u: (i + 0.5) / uSteps,
+            isLeaf: true
+          });
+        }
+      }
+      return quads;
+    }
+
+    // Interacción táctil / ratón para girar el lirio en 3D
+    let userYaw = 0, userPitch = 0;
+    let dragging = false, lastX = 0, lastY = 0;
+
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      userYaw += (e.clientX - lastX) * 0.008;
+      userPitch = Math.max(-0.55, Math.min(0.55, userPitch + (e.clientY - lastY) * 0.006));
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener("pointerup", () => { dragging = false; });
+
+    let startTime = performance.now();
+    document.getElementById("replayBtn").addEventListener("click", () => {
+      startTime = performance.now();
+      userYaw = 0;
+      userPitch = 0;
+      captionEl.classList.remove("show");
+    });
+
+    function draw(now) {
+      const elapsed = (now - startTime) / 1000;
+
+      // Secuencia fiel al video:
+      // 0-1.6s: rayos de luz + inicio
+      // 1.6-4.0s: stem.grow()
+      // 4.0-7.2s: petals.unfold()
+      // 7.2-10.0s: mesh.shade()
+      // 10.0+s: light.bloom()
+      const stemGrow = easeOutCubic(clamp01((elapsed - 0.5) / 3.0));
+      const unfold = easeOutCubic(clamp01((elapsed - 2.9) / 3.6));
+      const shade = easeOutCubic(clamp01((elapsed - 5.2) / 3.0));
+      const bloom = easeOutCubic(clamp01((elapsed - 7.5) / 2.6));
+
+      if (elapsed < 3.1) stageText.textContent = "stem.grow()";
+      else if (elapsed < 6.0) stageText.textContent = "petals.unfold()";
+      else if (elapsed < 8.4) stageText.textContent = "mesh.shade()";
+      else stageText.textContent = "light.bloom()";
+
+      captionEl.classList.toggle("show", elapsed > 8.6);
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, vw, vh);
+
+      // Fondo estrellado / bokeh
+      for (const s of stars) {
+        const tw = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(elapsed * 2.1 + s.phase));
+        ctx.globalAlpha = tw * 0.68;
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.arc(s.x * vw, s.y * vh, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Rayos verticales iniciales
+      const streakAlpha = 1 - clamp01((elapsed - 1.2) / 1.8);
+      if (streakAlpha > 0.02) {
+        ctx.globalAlpha = streakAlpha;
+        ctx.lineWidth = 2;
+        for (const st of streaks) {
+          const y = ((elapsed * st.speed + st.offset) % 1.3 - 0.15) * vh;
+          ctx.strokeStyle = st.color;
+          ctx.beginPath();
+          ctx.moveTo(st.x * vw, y);
+          ctx.lineTo(st.x * vw, y + st.len);
+          ctx.stroke();
+        }
+      }
+
+      // Cámara y escala grande y nítida
+      const cx = vw * 0.5;
+      const cy = vh * 0.61;
+      const scale = Math.min(vw * 0.34, vh * 0.22, 165) * (1.0 + bloom * 0.08);
+      const fov = 5.4;
+
+      const autoYaw = Math.sin(elapsed * 0.45) * 0.24;
+      const yaw = autoYaw + userYaw;
+      const pitch = 0.16 + userPitch;
+
+      // Halo suave en la zona de las flores al florecer
+      if (bloom > 0.02) {
+        const glow = ctx.createRadialGradient(cx, cy - scale * 1.45, scale * 0.1, cx, cy - scale * 1.25, scale * 2.35);
+        glow.addColorStop(0, `rgba(244, 114, 182, ${0.32 * bloom})`);
+        glow.addColorStop(0.45, `rgba(168, 85, 247, ${0.16 * bloom})`);
+        glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, vw, vh);
+      }
+
+      // Tallo principal (curvo en 3D)
+      const stemPts = [];
+      const stemSegs = 22;
+      for (let i = 0; i <= stemSegs; i++) {
+        const t = (i / stemSegs) * stemGrow;
+        stemPts.push({
+          x: Math.sin(t * Math.PI * 1.15) * 0.12,
+          y: -1.65 + t * 2.95,
+          z: Math.cos(t * 2.2) * 0.08 - 0.08
+        });
+      }
+
+      // Hojas inferiores (cian)
+      const leaves = [];
+      if (stemGrow > 0.22) {
+        const lGrow = easeOutCubic(clamp01((stemGrow - 0.22) / 0.78));
+        leaves.push(...buildLeafQuads({ x: -0.02, y: -1.1, z: 0.0 }, -1, 1.35 * lGrow, 0.26 * lGrow, 0.36));
+        leaves.push(...buildLeafQuads({ x: 0.02, y: -0.95, z: 0.02 }, 1, 1.42 * lGrow, 0.28 * lGrow, 0.32));
+        leaves.push(...buildLeafQuads({ x: 0.03, y: -0.35, z: -0.02 }, -1, 0.92 * lGrow, 0.2 * lGrow, 0.18));
+        leaves.push(...buildLeafQuads({ x: 0.05, y: -0.18, z: 0.04 }, 1, 0.95 * lGrow, 0.21 * lGrow, 0.16));
+      }
+
+      // Ramas y posición de los 3 lirios
+      const flowers = [
+        { base: { x: 0.02, y: 1.25, z: 0.02 }, rotY: 0.1, tiltZ: 0.0, size: 1.12, delay: 0.0, openMax: 1.18 },
+        { base: { x: -0.68, y: 0.38, z: 0.18 }, rotY: -0.35, tiltZ: 0.42, size: 0.86, delay: 0.22, openMax: 1.12 },
+        { base: { x: 0.74, y: 0.56, z: 0.22 }, rotY: 0.32, tiltZ: -0.38, size: 0.94, delay: 0.14, openMax: 1.16 }
+      ];
+
+      // Dibujar tallos secundarios
+      ctx.globalAlpha = clamp01(stemGrow * 1.4);
+      ctx.lineWidth = Math.max(1.8, scale * 0.018);
+      ctx.strokeStyle = "#38bdf8";
+
+      // Tallo central
+      ctx.beginPath();
+      stemPts.forEach((pt, idx) => {
+        const pr = project(rotVec(pt, yaw, pitch), cx, cy, scale, fov);
+        if (idx === 0) ctx.moveTo(pr.x, pr.y);
+        else ctx.lineTo(pr.x, pr.y);
+      });
+      ctx.stroke();
+
+      // Ramas laterales
+      if (stemGrow > 0.55) {
+        const bProg = clamp01((stemGrow - 0.55) / 0.45);
+        for (let k = 1; k < flowers.length; k++) {
+          const f = flowers[k];
+          const start = { x: 0.02, y: -0.18 + k * 0.16, z: 0.0 };
+          const end = {
+            x: lerp(start.x, f.base.x, bProg),
+            y: lerp(start.y, f.base.y, bProg),
+            z: lerp(start.z, f.base.z, bProg)
+          };
+          const p0 = project(rotVec(start, yaw, pitch), cx, cy, scale, fov);
+          const p1 = project(rotVec(end, yaw, pitch), cx, cy, scale, fov);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+        }
+      }
+
+      // Reunir todos los quads (hojas + pétalos) para ordenar por Z
+      const allQuads = [];
+
+      for (const q of leaves) {
+        const rPts = q.pts.map((pt) => rotVec(pt, yaw, pitch));
+        const avgZ = (rPts[0].z + rPts[1].z + rPts[2].z + rPts[3].z) * 0.25;
+        allQuads.push({ rPts, avgZ, isLeaf: true, u: q.u });
+      }
+
+      for (const f of flowers) {
+        const fUnfold = easeOutCubic(clamp01((unfold - f.delay) / (1 - f.delay)));
+        if (stemGrow < 0.72) continue;
+        const budScale = clamp01((stemGrow - 0.72) / 0.28) * f.size;
+        const openAngle = lerp(0.18, f.openMax, fUnfold);
+
+        // 6 pétalos por flor (2 capas de 3 pétalos intercalados)
+        for (let p = 0; p < 6; p++) {
+          const isInner = p % 2 === 0;
+          const angle = (p / 6) * Math.PI * 2;
+          const pQuads = buildPetalQuads(
+            f.base,
+            f.rotY,
+            f.tiltZ,
+            openAngle * (isInner ? 0.94 : 1.06),
+            (isInner ? 0.96 : 0.88) * budScale,
+            (isInner ? 0.34 : 0.3) * budScale,
+            angle,
+            isInner
+          );
+          for (const q of pQuads) {
+            const rPts = q.pts.map((pt) => rotVec(pt, yaw, pitch));
+            const avgZ = (rPts[0].z + rPts[1].z + rPts[2].z + rPts[3].z) * 0.25;
+            allQuads.push({ rPts, avgZ, isLeaf: false, u: q.u, isInner });
+          }
+        }
+      }
+
+      allQuads.sort((a, b) => b.avgZ - a.avgZ);
+
+      for (const q of allQuads) {
+        const pr = q.rPts.map((pt) => project(pt, cx, cy, scale, fov));
+        ctx.beginPath();
+        ctx.moveTo(pr[0].x, pr[0].y);
+        ctx.lineTo(pr[1].x, pr[1].y);
+        ctx.lineTo(pr[2].x, pr[2].y);
+        ctx.lineTo(pr[3].x, pr[3].y);
+        ctx.closePath();
+
+        if (q.isLeaf) {
+          ctx.fillStyle = `rgba(14, 116, 144, ${0.14 + 0.25 * shade})`;
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
+          ctx.lineWidth = 0.85;
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          // Degradado rosa-violeta-lila brillante en las flores
+          const light = 0.38 + (1 - q.u) * 0.45 + bloom * 0.18;
+          const rCol = Math.round(q.isInner ? lerp(192, 248, light) : lerp(168, 232, light));
+          const gCol = Math.round(q.isInner ? lerp(85, 168, light) : lerp(70, 130, light));
+          const bCol = Math.round(lerp(220, 255, light));
+          const fillAlpha = 0.12 + 0.46 * shade + 0.14 * bloom;
+
+          ctx.fillStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${fillAlpha})`;
+          ctx.strokeStyle = `rgba(253, 210, 255, ${0.62 - shade * 0.18 + bloom * 0.18})`;
+          ctx.lineWidth = 0.75;
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // Centro luminoso dorado/rosa de cada flor
+      if (unfold > 0.2) {
+        for (const f of flowers) {
+          const p = project(rotVec(f.base, yaw, pitch), cx, cy, scale, fov);
+          const glowR = scale * 0.24 * f.size * (0.45 + 0.55 * bloom);
+          const cg = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, glowR);
+          cg.addColorStop(0, "rgba(255, 248, 214, 0.95)");
+          cg.addColorStop(0.35, "rgba(244, 114, 182, 0.65)");
+          cg.addColorStop(1, "rgba(244, 114, 182, 0)");
+          ctx.globalAlpha = clamp01((unfold - 0.2) / 0.5);
+          ctx.fillStyle = cg;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+      requestAnimationFrame(draw);
+    }
+
+    requestAnimationFrame(draw);
+  </script>
+</body>
+</html>
